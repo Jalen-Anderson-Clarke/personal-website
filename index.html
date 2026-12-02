@@ -27,12 +27,20 @@
   .sound svg { width: 20px; height: 20px; }
   .sound .waves { display: none; } .sound.on .waves { display: inline; }
   .sound .cross { display: inline; } .sound.on .cross { display: none; }
+  /* Floating へ: soft blush on black, so it reads clearly without shouting over the grey bust. */
+  .he-layer { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 1; }
+  .he { position: absolute; top: 100%; left: 0; color: #ffc4d8; will-change: transform, opacity;
+        filter: drop-shadow(0 0 10px rgba(255,170,200,0.25)); }
+  .he svg { display: block; width: 100%; height: auto; }
+  .sound { z-index: 2; }
+  canvas#stage.over-head { cursor: pointer; }
   noscript { color: #888; font: 14px system-ui, sans-serif; position: fixed; inset: auto 16px 40px; text-align: center; }
 </style>
 </head>
 <body>
 <canvas id="stage" aria-label="A grey wireframe 3D head that turns to follow your cursor"></canvas>
 <div class="fade"></div>
+<div class="he-layer" id="he-layer" aria-hidden="true"></div>
 <button id="sound" class="sound" type="button" aria-pressed="false" aria-label="Play sound">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/>
@@ -205,6 +213,69 @@ function frame() {
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
+
+// ---------- Clicking the head: a distant laugh and a floating へ ----------
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+const headMesh = bust.children[0];
+function hitsHead(clientX, clientY) {
+  ndc.set((clientX / window.innerWidth) * 2 - 1, -(clientY / window.innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hit = raycaster.intersectObject(headMesh, false)[0];
+  if (!hit) return false;
+  const f = hit.face; // count it as the head when the face is mostly above the neck
+  return (weight[f.a] + weight[f.b] + weight[f.c]) / 3 > 0.55;
+}
+
+// Hand-drawn へ: one thick, round-ended stroke, fatter at the start like a felt brush.
+const HE_SVG = '<svg viewBox="0 0 124 100" aria-hidden="true">' +
+  '<path d="M20 66 C 29 54, 38 40, 47 34 C 53 30, 58 32, 64 38 C 77 51, 90 62, 104 72" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>' +
+  '<path d="M20 66 C 26 57, 32 48, 39 41" fill="none" stroke="currentColor" stroke-width="32" stroke-linecap="round"/>' +
+  '</svg>';
+const heLayer = document.getElementById('he-layer');
+const MAX_HE = 160;
+function floatHe() {
+  if (heLayer.childElementCount >= MAX_HE) heLayer.firstElementChild.remove();
+  const el = document.createElement('div');
+  el.className = 'he';
+  el.innerHTML = HE_SVG;
+  const size = 46 + Math.random() * 50;
+  el.style.width = size + 'px';
+  el.style.left = (Math.random() * (window.innerWidth - size)) + 'px';
+  heLayer.appendChild(el);
+  const rise = window.innerHeight + size * 2;
+  const drift = (Math.random() - 0.5) * 120;
+  const tilt = (Math.random() - 0.5) * 30;
+  const dur = (reduceMotion ? 14000 : 8000) + Math.random() * 5000;
+  const frames = [];
+  for (let i = 0; i <= 10; i++) {
+    const p = i / 10;
+    frames.push({
+      transform: `translate(${drift * p + Math.sin(p * Math.PI * 3) * 14}px, ${-rise * p}px) rotate(${tilt + Math.sin(p * Math.PI * 2) * 8}deg)`,
+      opacity: p < 0.06 ? p / 0.06 * 0.9 : 0.9,
+    });
+  }
+  const anim = el.animate(frames, { duration: dur, easing: 'cubic-bezier(.3,.1,.5,1)', fill: 'forwards' });
+  anim.onfinish = () => el.remove();
+}
+
+window.addEventListener('click', e => {
+  if (e.target.closest && e.target.closest('#sound')) return;
+  if (!hitsHead(e.clientX, e.clientY)) return;
+  floatHe();
+  if (window.ambientLaugh) window.ambientLaugh();
+});
+
+// Show a pointer cursor over the head (mouse only), checked at most once per frame.
+let hoverPending = false, hoverX = 0, hoverY = 0;
+window.addEventListener('pointermove', e => {
+  if (e.pointerType !== 'mouse') return;
+  hoverX = e.clientX; hoverY = e.clientY;
+  if (hoverPending) return;
+  hoverPending = true;
+  requestAnimationFrame(() => { hoverPending = false; canvas.classList.toggle('over-head', hitsHead(hoverX, hoverY)); });
+}, { passive: true });
+window.__hitsHead = hitsHead;
 window.__ready = true;
 </script>
 <script>
@@ -216,7 +287,7 @@ window.__ready = true;
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC || !btn) { if (btn) btn.hidden = true; return; }
 
-  let ctx = null, master = null, started = false, muted = false;
+  let ctx = null, master = null, started = false, muted = false, laughBus = null;
   try { muted = localStorage.getItem('ambient-muted') === '1'; } catch (e) {}
   const VOLUME = 2.0;
 
@@ -249,6 +320,15 @@ window.__ready = true;
     const dry = ctx.createGain(); dry.gain.value = 0.35;
     dry.connect(master);
     const bus = { dry, reverb };
+
+    // Echo for the laugh: a dark feedback delay that also feeds the reverb, so it sits far away.
+    const echo = ctx.createDelay(2); echo.delayTime.value = 0.42;
+    const fb = ctx.createGain(); fb.gain.value = 0.5;
+    const dark = ctx.createBiquadFilter(); dark.type = 'lowpass'; dark.frequency.value = 1800;
+    echo.connect(dark).connect(fb).connect(echo);
+    const echoOut = ctx.createGain(); echoOut.gain.value = 0.7;
+    dark.connect(echoOut); send(echoOut, bus, 0.15, 1.0);
+    laughBus = { bus, echo };
 
     drone(bus);
     ocean(bus);
@@ -391,6 +471,59 @@ window.__ready = true;
     };
     tick();
   }
+
+
+  // A small, soft "he he he": voiced syllables shaped by vowel formants, each led by a breathy "h".
+  // Mostly reverb and echo, so it sounds far off and melts into the music. Varies every time.
+  let noiseBuf = null;
+  function laugh() {
+    if (!started) start();
+    if (muted || !laughBus) return;
+    if (!noiseBuf) {
+      noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+      const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    const { bus, echo } = laughBus;
+    const voice = ctx.createGain(); voice.gain.value = rand(0.22, 0.32);
+    let out = voice;
+    if (ctx.createStereoPanner) { const p = ctx.createStereoPanner(); p.pan.value = rand(-0.6, 0.6); voice.connect(p); out = p; }
+    const dryG = ctx.createGain(); dryG.gain.value = 0.06; out.connect(dryG).connect(bus.dry);
+    const wetG = ctx.createGain(); wetG.gain.value = 1.0; out.connect(wetG).connect(bus.reverb);
+    const echoG = ctx.createGain(); echoG.gain.value = 0.8; out.connect(echoG).connect(echo);
+
+    const VOWELS = { e: [530, 1840, 2480], i: [390, 2300, 2900], a: [730, 1090, 2440] };
+    const vowel = VOWELS[pick(['e', 'e', 'e', 'i', 'a'])];
+    const n = Math.floor(rand(3, 6));
+    let f0 = rand(230, 330), t = ctx.currentTime + 0.02;
+    for (let s = 0; s < n; s++) {
+      const len = rand(0.09, 0.15), hLen = rand(0.04, 0.07);
+      // breathy "h"
+      const h = ctx.createBufferSource(); h.buffer = noiseBuf; h.playbackRate.value = rand(0.8, 1.2);
+      const hf = ctx.createBiquadFilter(); hf.type = 'bandpass'; hf.frequency.value = vowel[1]; hf.Q.value = 1.2;
+      const hg = ctx.createGain();
+      hg.gain.setValueAtTime(0, t); hg.gain.linearRampToValueAtTime(0.18, t + hLen * 0.6); hg.gain.linearRampToValueAtTime(0, t + hLen + 0.03);
+      h.connect(hf).connect(hg).connect(voice); h.start(t, rand(0, 0.5)); h.stop(t + hLen + 0.05);
+      // voiced vowel
+      const tv = t + hLen * 0.7;
+      const src = ctx.createOscillator(); src.type = 'sawtooth';
+      src.frequency.setValueAtTime(f0 * 1.04, tv); src.frequency.exponentialRampToValueAtTime(f0 * 0.9, tv + len);
+      const vg = ctx.createGain();
+      vg.gain.setValueAtTime(0, tv); vg.gain.linearRampToValueAtTime(0.5, tv + 0.02);
+      vg.gain.setValueAtTime(0.5, tv + len * 0.5); vg.gain.exponentialRampToValueAtTime(0.001, tv + len + 0.04);
+      const soft = ctx.createBiquadFilter(); soft.type = 'lowpass'; soft.frequency.value = 3200;
+      src.connect(soft);
+      vowel.forEach((F, k) => {
+        const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = F * rand(0.96, 1.04); bp.Q.value = 6 + k * 3;
+        const fg = ctx.createGain(); fg.gain.value = [1, 0.6, 0.3][k] * 4;
+        soft.connect(bp).connect(fg).connect(vg);
+      });
+      vg.connect(voice);
+      src.start(tv); src.stop(tv + len + 0.06);
+      t = tv + len + rand(0.06, 0.13);
+      f0 *= rand(0.9, 0.98); // trails off, a little awkward
+    }
+  }
+  window.ambientLaugh = laugh;
 
   function setVolume(on) {
     const t = ctx.currentTime;
