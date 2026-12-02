@@ -322,8 +322,8 @@ window.__ready = true;
     const bus = { dry, reverb };
 
     // Echo for the laugh: a dark feedback delay that also feeds the reverb, so it sits far away.
-    const echo = ctx.createDelay(2); echo.delayTime.value = 0.42;
-    const fb = ctx.createGain(); fb.gain.value = 0.5;
+    const echo = ctx.createDelay(2); echo.delayTime.value = 0.3;
+    const fb = ctx.createGain(); fb.gain.value = 0.28;
     const dark = ctx.createBiquadFilter(); dark.type = 'lowpass'; dark.frequency.value = 1800;
     echo.connect(dark).connect(fb).connect(echo);
     const echoOut = ctx.createGain(); echoOut.gain.value = 0.7;
@@ -474,7 +474,7 @@ window.__ready = true;
 
 
   // A small, soft "he he he": voiced syllables shaped by vowel formants, each led by a breathy "h".
-  // Mostly reverb and echo, so it sounds far off and melts into the music. Varies every time.
+  // Mostly dry with a light touch of echo and reverb, so it stays clear on top of the music. Varies every time.
   let noiseBuf = null;
   function laugh() {
     if (!started) start();
@@ -484,12 +484,12 @@ window.__ready = true;
       const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
     }
     const { bus, echo } = laughBus;
-    const voice = ctx.createGain(); voice.gain.value = rand(0.22, 0.32);
+    const voice = ctx.createGain(); voice.gain.value = rand(0.4, 0.5);
     let out = voice;
     if (ctx.createStereoPanner) { const p = ctx.createStereoPanner(); p.pan.value = rand(-0.6, 0.6); voice.connect(p); out = p; }
-    const dryG = ctx.createGain(); dryG.gain.value = 0.06; out.connect(dryG).connect(bus.dry);
-    const wetG = ctx.createGain(); wetG.gain.value = 1.0; out.connect(wetG).connect(bus.reverb);
-    const echoG = ctx.createGain(); echoG.gain.value = 0.8; out.connect(echoG).connect(echo);
+    const dryG = ctx.createGain(); dryG.gain.value = 0.55; out.connect(dryG).connect(bus.dry);
+    const wetG = ctx.createGain(); wetG.gain.value = 0.22; out.connect(wetG).connect(bus.reverb);
+    const echoG = ctx.createGain(); echoG.gain.value = 0.18; out.connect(echoG).connect(echo);
 
     const VOWELS = { e: [530, 1840, 2480], i: [390, 2300, 2900], a: [730, 1090, 2440] };
     const vowel = VOWELS[pick(['e', 'e', 'e', 'i', 'a'])];
