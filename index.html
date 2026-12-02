@@ -174,14 +174,47 @@ const qHead = new THREE.Quaternion(), qPart = new THREE.Quaternion(), qId = new 
 const euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const v = new THREE.Vector3();
 
+
+// ---------- Smile: a sculpted offset blended in while the head is being clicked ----------
+// The scan has no expressions, so this pushes vertices near the mouth, cheeks and lower lids.
+// Face landmarks in the mesh's own units: mouth line y ~0.5, corners x ~±0.5, eyes y ~1.45.
+const smileDelta = new Float32Array(rest.length);
+{
+  const g = (d, r) => Math.exp(-(d * d) / (r * r));
+  for (let i = 0; i < vCount; i++) {
+    const k = i * 3, x = rest[k], y = rest[k + 1], z = rest[k + 2];
+    if (z < 1.2) continue; // front of the face only
+    const ax = Math.abs(x), side = Math.sign(x) || 0;
+    let dx = 0, dy = 0, dz = 0;
+    // Mouth: corners lift and widen, centre barely moves, so the lip line curves up.
+    const across = Math.min(1, (ax / 0.5) ** 2) * (ax > 0.55 ? g(ax - 0.55, 0.22) : 1);
+    const mouthBand = g(y - 0.48, 0.24);
+    dy += 0.16 * across * mouthBand;
+    dx += side * 0.06 * across * mouthBand;
+    dz -= 0.04 * across * mouthBand;
+    // Cheeks: round up and forward above the corners.
+    const cheek = g(ax - 0.62, 0.28) * g(y - 0.85, 0.28);
+    dy += 0.08 * cheek; dz += 0.06 * cheek;
+    // Lower lids: rise a touch so the eyes read as smiling.
+    const lid = g(ax - 0.45, 0.2) * g(y - 1.36, 0.12);
+    dy += 0.045 * lid;
+    smileDelta[k] = dx; smileDelta[k + 1] = dy; smileDelta[k + 2] = dz;
+  }
+}
+const SMILE_HOLD = 1.4;   // seconds the smile lasts after the last click
+let smileTarget = 0, smileAmt = 0, lastSmileClick = -Infinity;
+function smileNow() { smileTarget = 1; lastSmileClick = performance.now(); }
+const base = new Float32Array(rest.length);
+
 function pose(yaw, pitch) {
+  for (let i = 0; i < base.length; i++) base[i] = rest[i] + smileDelta[i] * smileAmt;
   euler.set(pitch * (1 - BODY_SHARE * 0.5), yaw * (1 - BODY_SHARE), 0);
   qHead.setFromEuler(euler);
   for (let i = 0; i < vCount; i++) {
     const w = weight[i], k = i * 3;
-    if (w <= 0.0001) { positions[k] = rest[k]; positions[k+1] = rest[k+1]; positions[k+2] = rest[k+2]; continue; }
+    if (w <= 0.0001) { positions[k] = base[k]; positions[k+1] = base[k+1]; positions[k+2] = base[k+2]; continue; }
     qPart.slerpQuaternions(qId, qHead, w);
-    v.set(rest[k] - NECK_PIVOT.x, rest[k+1] - NECK_PIVOT.y, rest[k+2] - NECK_PIVOT.z).applyQuaternion(qPart);
+    v.set(base[k] - NECK_PIVOT.x, base[k+1] - NECK_PIVOT.y, base[k+2] - NECK_PIVOT.z).applyQuaternion(qPart);
     positions[k] = v.x + NECK_PIVOT.x; positions[k+1] = v.y + NECK_PIVOT.y; positions[k+2] = v.z + NECK_PIVOT.z;
   }
   posAttr.needsUpdate = true;
@@ -206,7 +239,12 @@ function frame() {
 
   const yaw = current.x * MAX_YAW;
   const pitch = -current.y * MAX_PITCH; // positive pitch tips the face down
-  if (Math.abs(yaw - lastYaw) > 1e-5 || Math.abs(pitch - lastPitch) > 1e-5) {
+  // Smile eases in quickly on a click and relaxes slowly once the clicking stops.
+  if (performance.now() - lastSmileClick > SMILE_HOLD * 1000) smileTarget = 0;
+  const prevSmile = smileAmt;
+  smileAmt += (smileTarget - smileAmt) * (1 - Math.exp(-(smileTarget > smileAmt ? 9 : 2.5) * dt));
+  if (smileAmt < 0.001 && smileTarget === 0) smileAmt = 0;
+  if (Math.abs(yaw - lastYaw) > 1e-5 || Math.abs(pitch - lastPitch) > 1e-5 || smileAmt !== prevSmile) {
     pose(yaw, pitch); lastYaw = yaw; lastPitch = pitch;
   }
   renderer.render(scene, camera);
@@ -263,6 +301,7 @@ window.addEventListener('click', e => {
   if (e.target.closest && e.target.closest('#sound')) return;
   if (!hitsHead(e.clientX, e.clientY)) return;
   floatHe();
+  smileNow();
   if (window.ambientLaugh) window.ambientLaugh();
 });
 
@@ -276,6 +315,7 @@ window.addEventListener('pointermove', e => {
   requestAnimationFrame(() => { hoverPending = false; canvas.classList.toggle('over-head', hitsHead(hoverX, hoverY)); });
 }, { passive: true });
 window.__hitsHead = hitsHead;
+window.__smile = v => { smileTarget = v; lastSmileClick = v ? Infinity : -Infinity; };
 window.__ready = true;
 </script>
 <script>
