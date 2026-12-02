@@ -34,12 +34,22 @@
   .he svg { display: block; width: 100%; height: auto; }
   .sound { z-index: 2; }
   canvas#stage.over-head { cursor: pointer; }
+  .smiles { position: fixed; left: 0; right: 0; top: 12vh; transform: translateY(-50%); z-index: 1;
+            margin: 0 auto; max-width: calc(100% - 2 * max(52px, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)));
+            text-align: center; pointer-events: none; color: #fff; text-wrap: balance;
+            font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-weight: 400;
+            font-size: clamp(16px, 2.4vw, 30px); line-height: 1.3; letter-spacing: 0.01em; }
+  .smiles b { font-weight: 700; display: inline-block; font-variant-numeric: tabular-nums; }
+  .smiles b.bump { animation: bump .35s ease-out; }
+  @keyframes bump { 40% { transform: scale(1.25); } }
+  @media (prefers-reduced-motion: reduce) { .smiles b.bump { animation: none; } }
   noscript { color: #888; font: 14px system-ui, sans-serif; position: fixed; inset: auto 16px 40px; text-align: center; }
 </style>
 </head>
 <body>
 <canvas id="stage" aria-label="A grey wireframe 3D head that turns to follow your cursor"></canvas>
 <div class="fade"></div>
+<p class="smiles" id="smiles" aria-live="polite">You have made me smile <b id="smile-count">0</b> <span id="smile-unit">times</span>.</p>
 <div class="he-layer" id="he-layer" aria-hidden="true"></div>
 <button id="sound" class="sound" type="button" aria-pressed="false" aria-label="Play sound">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -152,6 +162,26 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 resize();
+
+// ---------- Smile counter: centred in the space between the top of the screen and the head ----------
+const smilesEl = document.getElementById('smiles');
+const countEl = document.getElementById('smile-count');
+const unitEl = document.getElementById('smile-unit');
+let smileCount = 0;
+try { smileCount = Math.max(0, parseInt(localStorage.getItem('smile-count') || '0', 10) || 0); } catch (e) {}
+function showCount(bump) {
+  countEl.textContent = smileCount.toLocaleString();
+  unitEl.textContent = smileCount === 1 ? 'time' : 'times';
+  if (bump) { countEl.classList.remove('bump'); void countEl.offsetWidth; countEl.classList.add('bump'); }
+}
+function placeCount() {
+  const top = new THREE.Vector3(0, 3.95 + bust.position.y, 0).project(camera); // just above the crown
+  const headTopPx = (1 - top.y) / 2 * window.innerHeight;
+  smilesEl.style.top = Math.max(40, headTopPx / 2) + 'px';
+}
+window.addEventListener('resize', placeCount);
+placeCount();
+showCount(false);
 
 // ---------- Input ----------
 const target = { x: 0, y: 0 };    // -1..1, where the head should look
@@ -302,6 +332,9 @@ window.addEventListener('click', e => {
   if (!hitsHead(e.clientX, e.clientY)) return;
   floatHe();
   smileNow();
+  smileCount++;
+  try { localStorage.setItem('smile-count', String(smileCount)); } catch (e) {}
+  showCount(true);
   if (window.ambientLaugh) window.ambientLaugh();
 });
 
