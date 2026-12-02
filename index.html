@@ -146,8 +146,22 @@ const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(-4, 6, 8
 const fill = new THREE.DirectionalLight(0xffffff, 0.5); fill.position.set(6, 1, 4); scene.add(fill);
 const rim = new THREE.DirectionalLight(0xffffff, 1.4); rim.position.set(3, 4, -8); scene.add(rim);
 
+// Height of any phone notch / app bar covering the top of the page (0 on most screens).
+const insetProbe = document.createElement('div');
+insetProbe.style.cssText = 'position:fixed;top:0;left:0;width:0;visibility:hidden;pointer-events:none;height:env(safe-area-inset-top, 0px)';
+document.body.appendChild(insetProbe);
+const safeTop = () => insetProbe.getBoundingClientRect().height || 0;
+const viewH = () => (window.visualViewport && window.visualViewport.height) || window.innerHeight || document.documentElement.clientHeight;
+const viewW = () => (window.visualViewport && window.visualViewport.width) || window.innerWidth || document.documentElement.clientWidth;
+const HEAD_TOP = new THREE.Vector3();
+function headTopPx() {
+  camera.updateMatrixWorld(); // project() needs the camera's current matrices
+  HEAD_TOP.set(0, 3.95 + bust.position.y, 0).project(camera);
+  return (1 - HEAD_TOP.y) / 2 * viewH();
+}
 function resize() {
-  const w = window.innerWidth, h = window.innerHeight;
+  const w = viewW(), h = viewH();
+  if (!w || !h) return; // not laid out yet; the next resize event will fit it
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
@@ -156,11 +170,21 @@ function resize() {
   const halfH = 4.6, halfW = 3.4; // on tall phones the shoulders run off the edges so the head stays large
   const distH = halfH / Math.tan(vfov / 2);
   const distW = halfW / (Math.tan(vfov / 2) * camera.aspect);
-  camera.position.set(0, 1.0, Math.max(distH, distW));
+  let dist = Math.max(distH, distW);
   camera.lookAt(0, 0.8, 0);
-  camera.updateProjectionMatrix();
+  // Leave a clear band above the head for the smile counter, below any notch or app bar.
+  const need = safeTop() + Math.min(110, Math.max(64, h * 0.12));
+  for (let i = 0; i < 30; i++) {
+    camera.position.set(0, 1.0, dist);
+    camera.lookAt(0, 0.8, 0);
+    camera.updateProjectionMatrix();
+    if (headTopPx() >= need) break;
+    dist *= 1.04;
+  }
 }
 window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', () => setTimeout(resize, 250));
+if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
 resize();
 
 // ---------- Smile counter: centred in the space between the top of the screen and the head ----------
@@ -175,11 +199,14 @@ function showCount(bump) {
   if (bump) { countEl.classList.remove('bump'); void countEl.offsetWidth; countEl.classList.add('bump'); }
 }
 function placeCount() {
-  const top = new THREE.Vector3(0, 3.95 + bust.position.y, 0).project(camera); // just above the crown
-  const headTopPx = (1 - top.y) / 2 * window.innerHeight;
-  smilesEl.style.top = Math.max(40, headTopPx / 2) + 'px';
+  // Centre the text in the gap between the top bar (if any) and the crown of the head.
+  const st = safeTop(), ht = headTopPx();
+  const y = st + (ht - st) / 2;
+  smilesEl.style.top = (Number.isFinite(y) && y > st + 20 ? y : st + 48) + 'px';
 }
 window.addEventListener('resize', placeCount);
+window.addEventListener('orientationchange', () => setTimeout(placeCount, 300));
+if (window.visualViewport) window.visualViewport.addEventListener('resize', placeCount);
 placeCount();
 showCount(false);
 
