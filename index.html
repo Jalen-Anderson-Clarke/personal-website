@@ -18,12 +18,28 @@
   .credit { position: fixed; right: calc(12px + env(safe-area-inset-right, 0px)); bottom: calc(10px + env(safe-area-inset-bottom, 0px)); font: 10px/1.3 ui-sans-serif, system-ui, sans-serif;
             color: var(--credit); letter-spacing: .02em; }
   .credit a { color: inherit; }
+  .sound { position: fixed; top: calc(14px + env(safe-area-inset-top, 0px)); right: calc(14px + env(safe-area-inset-right, 0px));
+           width: 40px; height: 40px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.22); background: rgba(0,0,0,0.35);
+           color: rgba(255,255,255,0.55); display: grid; place-items: center; cursor: pointer; padding: 0;
+           transition: color .2s, border-color .2s; }
+  .sound:hover, .sound:focus-visible { color: rgba(255,255,255,0.9); border-color: rgba(255,255,255,0.5); }
+  .sound:focus-visible { outline: 2px solid rgba(255,255,255,0.7); outline-offset: 2px; }
+  .sound svg { width: 20px; height: 20px; }
+  .sound .waves { display: none; } .sound.on .waves { display: inline; }
+  .sound .cross { display: inline; } .sound.on .cross { display: none; }
   noscript { color: #888; font: 14px system-ui, sans-serif; position: fixed; inset: auto 16px 40px; text-align: center; }
 </style>
 </head>
 <body>
 <canvas id="stage" aria-label="A grey wireframe 3D head that turns to follow your cursor"></canvas>
 <div class="fade"></div>
+<button id="sound" class="sound" type="button" aria-pressed="false" aria-label="Play sound">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/>
+    <g class="waves"><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18 6.5a7.8 7.8 0 0 1 0 11"/></g>
+    <g class="cross"><path d="M16 9.5l5 5M21 9.5l-5 5"/></g>
+  </svg>
+</button>
 <div class="credit">Head scan by Lee Perry-Smith (Infinite Realities), <a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a>, remeshed</div>
 <noscript>This page needs JavaScript to show the 3D head.</noscript>
 
@@ -190,6 +206,238 @@ function frame() {
 }
 requestAnimationFrame(frame);
 window.__ready = true;
+</script>
+<script>
+// ---------- Ambient sound: generated live with the Web Audio API ----------
+// Slow synth pad chords + a low drone + distant ocean wash + occasional whale calls,
+// all through a long synthetic reverb. Nothing is a recording, so there is no loop seam.
+(() => {
+  const btn = document.getElementById('sound');
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC || !btn) { if (btn) btn.hidden = true; return; }
+
+  let ctx = null, master = null, started = false, muted = false;
+  try { muted = localStorage.getItem('ambient-muted') === '1'; } catch (e) {}
+  const VOLUME = 2.0;
+
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+  const hz = midi => 440 * Math.pow(2, (midi - 69) / 12);
+
+  function makeImpulse(seconds, decay) {
+    const len = Math.floor(ctx.sampleRate * seconds);
+    const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay);
+    }
+    return buf;
+  }
+
+  function build() {
+    ctx = new AC();
+    master = ctx.createGain();
+    master.gain.value = 0;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -18; comp.ratio.value = 3;
+    master.connect(comp).connect(ctx.destination);
+
+    const reverb = ctx.createConvolver();
+    reverb.buffer = makeImpulse(7, 2.6);
+    const wet = ctx.createGain(); wet.gain.value = 0.9;
+    reverb.connect(wet).connect(master);
+    const dry = ctx.createGain(); dry.gain.value = 0.35;
+    dry.connect(master);
+    const bus = { dry, reverb };
+
+    drone(bus);
+    ocean(bus);
+    padLoop(bus);
+    whaleLoop(bus);
+  }
+
+  function send(node, bus, dryAmt, wetAmt) {
+    const d = ctx.createGain(); d.gain.value = dryAmt; node.connect(d).connect(bus.dry);
+    const w = ctx.createGain(); w.gain.value = wetAmt; node.connect(w).connect(bus.reverb);
+  }
+
+  // Low D drone with a slow swell.
+  function drone(bus) {
+    const g = ctx.createGain(); g.gain.value = 0.05;
+    [hz(38), hz(38) * 1.003, hz(45)].forEach((f, i) => {
+      const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = f;
+      const og = ctx.createGain(); og.gain.value = i === 2 ? 0.35 : 1;
+      o.connect(og).connect(g); o.start();
+    });
+    const lfo = ctx.createOscillator(); lfo.frequency.value = 0.05;
+    const lg = ctx.createGain(); lg.gain.value = 0.02; lfo.connect(lg).connect(g.gain); lfo.start();
+    send(g, bus, 0.8, 0.4);
+  }
+
+  // Soft filtered noise that rises and falls like distant water.
+  function ocean(bus) {
+    const len = ctx.sampleRate * 4;
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0); let last = 0;
+    for (let i = 0; i < len; i++) { last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02; d[i] = last * 3.5; }
+    // Crossfade the buffer's ends so the noise loop has no click.
+    const fade = Math.floor(ctx.sampleRate * 0.5);
+    for (let i = 0; i < fade; i++) { const t = i / fade; d[i] = d[i] * t + d[len - fade + i] * (1 - t); }
+    const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true; src.loopEnd = (len - fade) / ctx.sampleRate;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420;
+    const g = ctx.createGain(); g.gain.value = 0.05;
+    const lfo = ctx.createOscillator(); lfo.frequency.value = 0.08;
+    const lg = ctx.createGain(); lg.gain.value = 0.035; lfo.connect(lg).connect(g.gain); lfo.start();
+    src.connect(lp).connect(g); src.start();
+    send(g, bus, 0.6, 0.5);
+  }
+
+  // Slow pad chords (D lydian-ish), each fading into the next.
+  const CHORDS = [
+    [50, 57, 64, 66, 69],   // D  A  E  F# A
+    [47, 54, 62, 66, 69],   // B  F# D  F# A
+    [43, 50, 59, 62, 66],   // G  D  B  D  F#
+    [45, 52, 57, 61, 64],   // A  E  A  C# E
+    [50, 57, 62, 64, 69],   // D  A  D  E  A
+    [43, 50, 55, 59, 64],   // G  D  G  B  E
+  ];
+  const CHORD_LEN = 14, ATTACK = 6, RELEASE = 9;
+
+  function padChord(bus, notes, t0) {
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t0);
+    g.gain.linearRampToValueAtTime(0.055, t0 + ATTACK);
+    g.gain.setValueAtTime(0.055, t0 + CHORD_LEN);
+    g.gain.linearRampToValueAtTime(0, t0 + CHORD_LEN + RELEASE);
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 0.7;
+    lp.frequency.setValueAtTime(500, t0);
+    lp.frequency.linearRampToValueAtTime(rand(1100, 1600), t0 + CHORD_LEN * 0.6);
+    lp.frequency.linearRampToValueAtTime(600, t0 + CHORD_LEN + RELEASE);
+    lp.connect(g);
+    const end = t0 + CHORD_LEN + RELEASE + 0.2;
+    notes.forEach((n, i) => {
+      [-6, 6].forEach(cents => {
+        const o = ctx.createOscillator();
+        o.type = i === 0 ? 'sine' : 'triangle';
+        o.frequency.value = hz(n); o.detune.value = cents + rand(-3, 3);
+        const og = ctx.createGain(); og.gain.value = i === 0 ? 0.9 : 0.45;
+        const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+        if (pan) { pan.pan.value = cents < 0 ? -0.4 : 0.4; o.connect(og).connect(pan).connect(lp); }
+        else o.connect(og).connect(lp);
+        o.start(t0); o.stop(end);
+      });
+    });
+    // A faint high shimmer an octave and a fifth up.
+    const sh = ctx.createOscillator(); sh.type = 'sine'; sh.frequency.value = hz(pick(notes.slice(2)) + 12);
+    const sg = ctx.createGain(); sg.gain.setValueAtTime(0, t0);
+    sg.gain.linearRampToValueAtTime(0.012, t0 + ATTACK + 3); sg.gain.linearRampToValueAtTime(0, t0 + CHORD_LEN + RELEASE);
+    sh.connect(sg).connect(g); sh.start(t0); sh.stop(end);
+    send(g, bus, 0.5, 0.9);
+  }
+
+  function padLoop(bus) {
+    let i = 0, next = ctx.currentTime + 0.1;
+    const tick = () => {
+      // Schedule on the audio clock, a few seconds ahead, so slow timers never cause a gap.
+      while (next < ctx.currentTime + 8) { padChord(bus, CHORDS[i % CHORDS.length], next); next += CHORD_LEN; i++; }
+      setTimeout(tick, 2000);
+    };
+    tick();
+  }
+
+  // A whale-like call: a slow, gliding sine moan with vibrato and a soft overtone, mostly reverb.
+  function whale(bus, t0) {
+    const low = Math.random() < 0.35;
+    const base = low ? rand(110, 170) : rand(260, 520);
+    const segs = Math.floor(rand(2, 5));
+    const o = ctx.createOscillator(); o.type = 'sine';
+    const o2 = ctx.createOscillator(); o2.type = 'triangle';
+    let t = t0, f = base;
+    o.frequency.setValueAtTime(f, t); o2.frequency.setValueAtTime(f * 2, t);
+    for (let s = 0; s < segs; s++) {
+      const dur = rand(0.9, 2.4);
+      f = Math.max(70, Math.min(900, f * rand(0.65, 1.55)));
+      o.frequency.exponentialRampToValueAtTime(f, t + dur);
+      o2.frequency.exponentialRampToValueAtTime(f * 2, t + dur);
+      t += dur;
+    }
+    const vib = ctx.createOscillator(); vib.frequency.value = rand(3, 6);
+    const vg = ctx.createGain(); vg.gain.value = rand(3, 10);
+    vib.connect(vg); vg.connect(o.frequency); vg.connect(o2.frequency);
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = base * 1.5; bp.Q.value = 0.8;
+    const g = ctx.createGain();
+    const peak = low ? 0.12 : 0.08;
+    g.gain.setValueAtTime(0, t0);
+    g.gain.linearRampToValueAtTime(peak, t0 + 0.8);
+    g.gain.setValueAtTime(peak, Math.max(t0 + 0.9, t - 1.2));
+    g.gain.linearRampToValueAtTime(0, t + 0.6);
+    const o2g = ctx.createGain(); o2g.gain.value = 0.18;
+    o.connect(bp); o2.connect(o2g).connect(bp); bp.connect(g);
+    let out = g;
+    if (ctx.createStereoPanner) { const p = ctx.createStereoPanner(); p.pan.value = rand(-0.7, 0.7); g.connect(p); out = p; }
+    send(out, bus, 0.15, 1.0);
+    [o, o2, vib].forEach(n => { n.start(t0); n.stop(t + 0.8); });
+  }
+
+  function whaleLoop(bus) {
+    let next = ctx.currentTime + rand(4, 8);
+    const tick = () => {
+      while (next < ctx.currentTime + 8) {
+        whale(bus, next);
+        if (Math.random() < 0.3) whale(bus, next + rand(2, 4)); // an answering call
+        next += rand(9, 20);
+      }
+      setTimeout(tick, 2000);
+    };
+    tick();
+  }
+
+  function setVolume(on) {
+    const t = ctx.currentTime;
+    master.gain.cancelScheduledValues(t);
+    master.gain.setValueAtTime(master.gain.value, t);
+    master.gain.linearRampToValueAtTime(on ? VOLUME : 0, t + (on ? 3 : 0.6));
+  }
+
+  function render() {
+    const on = started && !muted;
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.setAttribute('aria-label', on ? 'Mute sound' : 'Play sound');
+    btn.classList.toggle('on', on);
+  }
+
+  function start() {
+    if (started) return;
+    started = true;
+    build();
+    if (ctx.state === 'suspended') ctx.resume();
+    setVolume(!muted);
+    render();
+  }
+
+  function toggle() {
+    if (!started) { muted = false; start(); }
+    else {
+      muted = !muted;
+      if (!muted && ctx.state === 'suspended') ctx.resume();
+      setVolume(!muted);
+    }
+    try { localStorage.setItem('ambient-muted', muted ? '1' : '0'); } catch (e) {}
+    render();
+  }
+
+  btn.addEventListener('click', e => { e.stopPropagation(); toggle(); });
+  // Browsers only allow sound after a gesture, so the first click, tap or key press starts it.
+  const first = e => {
+    if (e.target === btn) return;
+    window.removeEventListener('pointerdown', first); window.removeEventListener('keydown', first);
+    if (!muted) start();
+  };
+  window.addEventListener('pointerdown', first);
+  window.addEventListener('keydown', first);
+  render();
+  window.__ambient = () => ({ started, muted, state: ctx && ctx.state, gain: master && master.gain.value });
+})();
 </script>
 </body>
 </html>
